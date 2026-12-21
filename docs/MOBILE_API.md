@@ -2,8 +2,8 @@
 
 ## Production endpoints
 
-- API base URL: `https://crewdesk-six.vercel.app/api`
-- Health check: `GET https://crewdesk-six.vercel.app/health`
+- Current production API base URL: `https://myuniversallanguages.com:5000/api`
+- Health check: `GET https://myuniversallanguages.com:5000/health`
 - Client mobile app portal header: `X-Portal: client`
 - Staff mobile app portal header: `X-Portal: staff`
 
@@ -43,6 +43,90 @@ Before any `POST` or `PATCH`:
 3. Send that value as `X-CSRF-Token` on the write request.
 
 Native requests normally do not send a browser `Origin` header. If the app is implemented as a web app or WebView and sends `Origin`, that exact HTTPS origin must first be added to the backend's `ALLOWED_ORIGINS` configuration.
+
+## Native staff Google SSO
+
+Implementation contract (deployment and authorized staff test account still need
+confirmation from the backend owner). Existing staff/client OTP and web SSO URLs
+are unchanged. Do not send provider tokens to the mobile app.
+
+1. In the native cookie jar, call `GET /api/auth/csrf` with `X-Portal: staff`.
+2. Generate and retain a random app state (16–256 URL-safe characters), and a
+   PKCE verifier (43–128 RFC 7636 characters). POST
+   `/api/auth/staff/mobile-sso/start` with `X-Portal: staff`, `X-CSRF-Token` and
+   the CSRF cookie:
+
+   ```json
+   {"state":"<random-app-state>","codeChallenge":"<base64url-sha256-of-verifier>","codeChallengeMethod":"S256"}
+   ```
+
+   Response: `{"data":{"authorizationUrl":"https://www.crewask.com/api/auth/staff/mobile-sso/browser?attempt=<opaque-id>"}}`.
+   The attempt permits browser authentication for 10 minutes. Open this URL in
+   the system browser. The browser uses its own cookies; never copy them into
+   the native cookie jar.
+3. The browser enters Central Auth and returns through the existing registered
+   `/api/auth/staff/sso/callback`. Its OAuth state and PKCE verifier are separate
+   from the app state/verifier. Successful mobile attempts redirect only to
+   `crewask://staff-sso?code=<one-time-code>&state=<original-app-state>`.
+   Known denied/expired attempts return `error` and the original `state` on the
+   same fixed app URL. Missing/unrecognized attempts cannot recover an app
+   state and receive an API error; do not treat these as a successful login.
+4. Validate the app state locally, then POST
+   `/api/auth/staff/mobile-sso/exchange` from the original native cookie jar
+   using the staff portal and CSRF headers:
+
+   ```json
+   {"code":"<one-time-code>","codeVerifier":"<original-app-verifier>"}
+   ```
+
+   Codes expire 120 seconds after issuance and are consumed in the same MongoDB
+   transaction that creates the new staff session. A failed transaction cannot
+   consume a code without creating its session. Concurrent exchanges produce
+   at most one session. Retry only if no success was received; a lost successful
+   response requires starting a new browser login.
+5. Keep the `Secure`, `HttpOnly`, host-scoped `__Host-cd_staff` cookie returned
+   by the production API. The JSON response contains only
+   `{"data":{"user":{"id":"…","kind":"staff","name":"…"},"expiresAt":"<ISO>"}}`
+   (the existing staff DTO may include additional profile fields).
+   With that same jar and `X-Portal: staff`, verify `GET /api/auth/me` and
+   `GET /api/staff/dashboard`, then open the native dashboard.
+
+The mobile session is independent of existing web/device sessions, expires no
+later than its Central Auth token or configured staff-session lifetime, and
+checks the central grant on authenticated requests. Mobile-bound socket sessions
+also validate central access at connect and during the existing 15-second check.
+Local disabled status/authVersion checks continue to apply. The central access
+token is retained only in server-side attempt/session records. Expiry is checked
+explicitly; MongoDB TTL cleanup is not used as an authorization decision.
+
+### Production deployment requirements
+
+- Deploy this backend release to the existing API at
+  `https://myuniversallanguages.com:5000`. The www frontend must forward both
+  `/api/auth/staff/mobile-sso/browser` and `/api/auth/staff/sso/callback` to that
+  same deployment and MongoDB store, preserving query strings and cookies.
+  A different deployment/database behind www cannot complete an API-created
+  attempt. Do not change existing OTP or browser SSO rewrites.
+- Add `MOBILE_SSO_BROWSER_ORIGIN=https://www.crewask.com` to that backend's
+  production environment. This is public configuration; retain existing
+  `CENTRAL_AUTH_*`, database, SMTP/SMS credentials, allowed origins and fallback
+  settings. No new client secret is needed. Use `NODE_ENV=production` for secure
+  cookies. Production already includes www in the origin allowlist.
+- Central Auth's existing `crew-ask` client must retain
+  `https://www.crewask.com/api/auth/staff/sso/callback`. No mobile custom-scheme
+  callback registration or new Central Auth client is needed.
+- Normal backend startup creates the new `mobileSsoAttempts` collection with
+  unique sparse OAuth-state/code-hash indexes and a cleanup TTL index. Existing
+  session records remain valid; the optional central binding applies only to
+  newly exchanged mobile sessions. MongoDB must support transactions, as the
+  existing OTP flows already require.
+- Before marking live: backend owner confirms the deployed commit, both host
+  routes sharing the same store, and a Google test account with a current Crew
+  Ask grant. Do not put the test account credentials or tokens in documentation.
+- Run `npm test`; on a confirmed disposable MongoDB test deployment run
+  `node --import dotenv/config scripts/test.js integration`. Complete a real
+  device/browser return, native cookie-jar exchange, dashboard and central
+  sign-out/revocation acceptance test before release approval.
 
 ## Client OTP sign-in and signup
 

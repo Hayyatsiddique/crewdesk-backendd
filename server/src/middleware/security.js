@@ -18,6 +18,21 @@ export function csrfSecurity(config){
     },valid
   };
 }
-export function authenticate(auth,config,kind){return async(req,res,next)=>{const portal=kind||portalOf(req);try{if(portal==='staff'&&req.cookies[centralCookie]&&centralConfigured(config)){const central=await centralIntrospect(config,req.cookies[centralCookie]);if(!central.active)fail(401,'SESSION_EXPIRED','Your unified session ended. Please sign in again.');}else if(portal==='staff'&&!config.centralAuthLegacyFallback)fail(401,'UNAUTHENTICATED','Please sign in through unified access.');const found=await auth.authenticate(req.cookies[cookieName(portal,config.production)],portal);req.user=found.user;req.authSession=found.session;next();}catch(error){if(portal==='staff'&&error.status===401){res.clearCookie(cookieName('staff',config.production),cookieOptions(config));res.clearCookie(centralCookie,{path:'/'});}next(error);}};}
+export async function validateStaffCentral(found,config,cookieToken){
+  const bound=found.session.centralAccessToken,token=bound||cookieToken;
+  if(bound&&!centralConfigured(config))fail(401,'SESSION_EXPIRED','Unified sign-in is unavailable. Please sign in again.');
+  if(token&&centralConfigured(config)){
+    const central=await centralIntrospect(config,token);
+    if(!central.active||(bound&&String(central.email||'').toLowerCase()!==found.user.normalizedEmail))fail(401,'SESSION_EXPIRED','Your unified session ended. Please sign in again.');
+  }else if(!config.centralAuthLegacyFallback)fail(401,'UNAUTHENTICATED','Please sign in through unified access.');
+}
+export function authenticate(auth,config,kind){return async(req,res,next)=>{
+  const portal=kind||portalOf(req);
+  try{
+    const found=await auth.authenticate(req.cookies[cookieName(portal,config.production)],portal);
+    if(portal==='staff')await validateStaffCentral(found,config,req.cookies[centralCookie]);
+    req.user=found.user;req.authSession=found.session;next();
+  }catch(error){if(portal==='staff'&&error.status===401){res.clearCookie(cookieName('staff',config.production),cookieOptions(config));res.clearCookie(centralCookie,{path:'/'});}next(error);}
+};}
 export const requireKind=kind=>(req,res,next)=>req.user?.kind===kind?next():next(Object.assign(new Error('Not authorized for this portal.'),{status:403,code:'FORBIDDEN'}));
 export function sessionResponse(res,value,config){res.cookie(cookieName(value.user.kind,config.production),value.token,{...cookieOptions(config),expires:new Date(value.expiresAt)});return {user:value.user,expiresAt:value.expiresAt};}

@@ -22,7 +22,8 @@ const definitions={
   events:{type:{type:String,required:true},companyId:{type:String,default:null},actorId:{type:String,default:null},recordId:{type:String,default:null},text:String,metadata:{type:mixed,default:{}}},
   identities:{channel:{type:String,enum:['email','sms']},destination:String,userId:{type:String,required:true},verified:{type:Boolean,default:false}},
   companyNames:{companyId:{type:String,required:true}},
-  sessions:{tokenHash:{type:String,required:true},userId:{type:String,required:true},portal:{type:String,enum:['client','staff']},authVersion:Number,expiresAt:{type:Date,required:true}},
+  mobileSsoAttempts:{appState:String,challenge:String,status:{type:String,enum:['pending','browser','ready','consumed']},browserOrigin:String,oauthState:String,providerVerifier:String,codeHash:String,codeExpiresAt:Date,centralAccessToken:String,expiresAt:Date,cleanupAt:{type:Date,required:true}},
+  sessions:{centralAccessToken:String,tokenHash:{type:String,required:true},userId:{type:String,required:true},portal:{type:String,enum:['client','staff']},authVersion:Number,expiresAt:{type:Date,required:true}},
   otpChallenges:{portal:{type:String,enum:['client','staff'],default:'client'},channel:{type:String,enum:['email','sms']},destination:String,codeHash:String,attempts:Number,status:{type:String,enum:['pending','consumed','locked','failed']},intent:String,signup:{type:mixed,default:{}},expiresAt:{type:Date,required:true}},
   otpCooldowns:{until:{type:Date,required:true},expiresAt:{type:Date,required:true}},
   rateBuckets:{count:{type:Number,default:0},expiresAt:{type:Date,required:true}},
@@ -42,6 +43,7 @@ for(const [name,fields] of Object.entries(definitions)){
   if(name==='profiles')schema.index({jobId:1,published:1,createdAt:1});
   if(name==='pushSubscriptions'){schema.index({endpoint:1},{unique:true});schema.index({userId:1});}
   if(name==='messages')schema.index({requestId:1,createdAt:-1,_id:-1});
+  if(name==='mobileSsoAttempts'){schema.index({oauthState:1},{unique:true,sparse:true});schema.index({codeHash:1},{unique:true,sparse:true});schema.index({cleanupAt:1},{expireAfterSeconds:0});}
   if(name==='sessions'){schema.index({tokenHash:1},{unique:true});schema.index({userId:1});}
   if(name==='identities')schema.index({userId:1});
   if(['sessions','otpChallenges','otpCooldowns','rateBuckets','receipts'].includes(name))schema.index({expiresAt:1},{expireAfterSeconds:0});

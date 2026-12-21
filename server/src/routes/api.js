@@ -1,3 +1,4 @@
+import {mobileSso} from '../services/mobile-sso.js';
 import {Router} from 'express';
 import nodemailer from 'nodemailer';
 import {crewAskEmail} from '../services/email-template.js';
@@ -13,6 +14,9 @@ import {userDTO} from '../domain/serializers.js';
 import {centralAuthorizeUrl,centralBrowserOrigin,centralCallbackUri,centralConfigured,centralCookie,centralEqual,centralExchange,centralRandom,centralRevoke} from '../services/central-auth.js';
 export function apiRoutes({domain,auth,config,csrf,getIO=()=>null}){
   const root=Router(),a=Router();root.use('/auth',a);
+  const mobile=mobileSso({auth,config});
+  for(const [method,path,handler] of [['post','start','start'],['get','browser','browser'],['post','exchange','exchange']])
+    a[method]('/staff/mobile-sso/'+path,async(req,res,next)=>{try{await mobile[handler](req,res);}catch(error){next(error);}});
   let mailer;
   const clientNotifier=createClientNotifier(config);
   const pushNotifier=createPushNotifier(config);
@@ -123,6 +127,7 @@ export function apiRoutes({domain,auth,config,csrf,getIO=()=>null}){
     res.redirect(centralAuthorizeUrl(config,state,verifier,req.query.silent==='1',redirectUri));
   }catch(error){next(error);}});
   a.get('/staff/sso/callback',async(req,res,next)=>{try{
+    if(await mobile.callback(req,res))return;
     const origin=centralBrowserOrigin(config,req,req.cookies.crew_sso_origin),redirectUri=centralCallbackUri(config,req,origin),validState=Boolean(req.query.state&&req.cookies.crew_sso_state&&centralEqual(req.query.state,req.cookies.crew_sso_state));
     if(req.query.error==='login_required'&&validState){clearCentralAttempt(res);return res.redirect(origin+'/staff?signed_out=1');}
     if(req.query.error&&validState){clearCentralAttempt(res);return res.redirect(origin+'/staff?sso_error='+(req.query.error==='access_denied'?'access_denied':'sso_failed'));}
@@ -131,7 +136,7 @@ export function apiRoutes({domain,auth,config,csrf,getIO=()=>null}){
     sessionResponse(res,value,config);res.cookie(centralCookie,token.access_token,{httpOnly:true,secure:config.production,sameSite:'lax',path:'/',maxAge:Math.max(60000,Number(token.expires_in||0)*1000)});clearCentralAttempt(res);res.redirect(origin+'/staff');
   }catch(error){next(error);}});
   a.get('/me',authenticate(auth,config),read(req=>({user:userDTO(req.user,req.user.kind==='staff'),expiresAt:req.authSession.expiresAt})));
-  a.post('/logout',async(req,res,next)=>{try{const portal=portalOf(req),token=req.cookies[cookieName(portal,config.production)];let sid;try{sid=(await auth.authenticate(token,portal)).session.id;}catch{}if(portal==='staff')await centralRevoke(config,req.cookies[centralCookie]);await auth.logout(token,portal);if(sid)getIO()?.in('session:'+sid).disconnectSockets(true);res.clearCookie(cookieName(portal,config.production),cookieOptions(config));res.clearCookie(centralCookie,{path:'/'});res.json({data:{signedOut:true}});}catch(error){next(error);}});
+  a.post('/logout',async(req,res,next)=>{try{const portal=portalOf(req),token=req.cookies[cookieName(portal,config.production)];let sid,boundCentral;try{const session=(await auth.authenticate(token,portal)).session;sid=session.id;boundCentral=session.centralAccessToken;}catch{}if(portal==='staff')await centralRevoke(config,boundCentral||req.cookies[centralCookie]);await auth.logout(token,portal);if(sid)getIO()?.in('session:'+sid).disconnectSockets(true);res.clearCookie(cookieName(portal,config.production),cookieOptions(config));res.clearCookie(centralCookie,{path:'/'});res.json({data:{signedOut:true}});}catch(error){next(error);}});
   for(const kind of ['staff','client']){
     const r=Router();root.use('/'+kind,authenticate(auth,config,kind),r);
     r.get('/dashboard',read(req=>domain.dashboard(req.user)));

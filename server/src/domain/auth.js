@@ -44,9 +44,9 @@ export class AuthService{
     return {challengeId:id,expiresAt:new Date(at+300000).toISOString(),resendAt:new Date(at+30000).toISOString(),message:'A verification code was sent.'};
   }
   async requestStaffOtp({channel='email',contact,email},ip){return this.requestOtp({channel,contact:contact??email,intent:'signin'},ip,'staff');}
-  async session(tx,u){
-    const token=randomBytes(32).toString('base64url'),hours=u.kind==='staff'?this.staffSessionHours:this.sessionHours,expiresAt=new Date(this.clock().getTime()+hours*3600000).toISOString();
-    await tx.insert('sessions',{tokenHash:sha(token),userId:u.id,portal:u.kind,authVersion:u.authVersion,expiresAt});
+  async session(tx,u,binding={}){
+    const token=randomBytes(32).toString('base64url'),hours=u.kind==='staff'?this.staffSessionHours:this.sessionHours,expiresAt=new Date(Math.min(this.clock().getTime()+hours*3600000,binding.expiresAt?Date.parse(binding.expiresAt):Infinity)).toISOString();
+    await tx.insert('sessions',{tokenHash:sha(token),userId:u.id,portal:u.kind,authVersion:u.authVersion,expiresAt,...(binding.centralAccessToken?{centralAccessToken:binding.centralAccessToken}:{})});
     return {token,expiresAt,user:userDTO(u,u.kind==='staff')};
   }
   async verifyOtp(b,ip,portal='client'){
@@ -99,9 +99,9 @@ export class AuthService{
     if(result.error)fail(400,'OTP_INVALID',result.error);return result;
   }
   async verifyStaffOtp(b,ip){return this.verifyOtp(b,ip,'staff');}
-  async centralStaffSession({email,name}){
+  async centralStaffSession({email,name},transaction=null,binding={}){
     const destination=v.email(email,true);
-    return this.repo.transaction(async tx=>{
+    const create=async tx=>{
       const identity=await tx.get('identities','email:'+destination);
       const identityUser=identity?await tx.get('users',identity.userId):null;
       // A person may be both a customer contact and centrally-authorized
@@ -117,8 +117,9 @@ export class AuthService{
       }
       u.lastLoginAt=this.now();u.emailVerified=true;u=await tx.save('users',u);
       await this.domain.audit(tx,u,'staff.central_sso_signin','Staff signed in through unified access.',null,u.id);
-      return this.session(tx,u);
-    });
+      return this.session(tx,u,binding);
+    };
+    return transaction?create(transaction):this.repo.transaction(create);
   }
   async authenticate(token,portal){
     if(!token||typeof token!=='string'||token.length>100)fail(401,'UNAUTHENTICATED','Please sign in.');
