@@ -4,6 +4,10 @@ const site={name:text,address:text,zone:text,contactName:text,contactPhone:text,
 const crew={role:text,headcount:z.number(),headcountByDate:z.record(z.string().max(20),z.number()).optional(),siteId:id,mode:text,start:text,end:text.optional(),days:z.array(z.number()).max(7).optional(),dates:z.array(text).max(100).optional(),startTime:text,endTime:text,equipment:text.optional(),tickets:tags.optional(),licences:tags.optional(),ppe:tags.optional(),contactName:text,contactPhone:text,notes:text.optional()};
 const company={version,name:text,industry:text.optional(),email:text.optional(),phone:text.optional(),billingContact:z.object({name:text,email:text,phone:text}).strict(),defaultShifts:z.array(z.object({id,text: text.optional(),name:text,startTime:text,endTime:text}).omit({text:true}).strict()).max(30),tickets:tags,licences:tags,ppe:tags,notes:text.optional()};
 const schemas={
+  'privacy.delete':z.object({confirm:z.literal(true)}).strict(),
+  'privacy.report':z.object({contentType:z.enum(['message','profile']),contentId:id,reason:z.enum(['harassment','inappropriate','spam','privacy','other']),details:z.string().trim().max(2000).optional()}).strict(),
+  'privacy.block':z.object({blocked:z.boolean()}).strict(),
+  'privacy.resolve':z.object({version,action:z.enum(['hide','dismiss']),resolution:z.string().trim().min(5).max(2000)}).strict(),
   otp:z.object({channel:z.enum(['email','sms']),contact:text,intent:z.enum(['signin','signup']),name:text.optional(),companyName:text.optional(),secondary:text.optional()}).strict(),
   verify:z.object({challengeId:id,code:z.string().length(6)}).strict(),staffOtp:z.object({channel:z.enum(['email','sms']),contact:text}).strict(),
   'company.update':z.object(company).strict(),'company.status':z.object({version,status:text}).strict(),

@@ -44,7 +44,7 @@ export class MongoRepository{
     return plain(doc);
   }
   async updateMany(name,query,changes){return this.model(name).updateMany(encodeQuery(query),{$set:{...changes,updatedAt:new Date()},$inc:{version:1}},{...this.opts(),runValidators:true});}
-  async removeWhere(name,query){if(!['sessions','receipts','otpChallenges','rateBuckets','otpCooldowns','identities','pushSubscriptions'].includes(name))throw new Error('Hard deletion of operational history is disabled.');return this.model(name).deleteMany(encodeQuery(query),this.opts());}
+  async removeWhere(name,query){if(!['sessions','receipts','otpChallenges','rateBuckets','otpCooldowns','identities','pushSubscriptions','readCursors','chatBlocks'].includes(name))throw new Error('Hard deletion of operational history is disabled.');return this.model(name).deleteMany(encodeQuery(query),this.opts());}
   async fence(name,id){const r=await this.model(name).updateOne({_id:id},{$inc:{_fence:1}},this.opts());if(!r.matchedCount)fail(409,'STALE_VERSION','The record is no longer available.');}
   async labourPage(query,options){
     const [result]=await models.labour.aggregate(labourPipeline(encodeQuery(query),options)).session(this.session);

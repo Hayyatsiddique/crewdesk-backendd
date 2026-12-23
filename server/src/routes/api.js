@@ -1,3 +1,4 @@
+import {PrivacyService} from '../domain/privacy.js';
 import {mobileSso} from '../services/mobile-sso.js';
 import {Router} from 'express';
 import nodemailer from 'nodemailer';
@@ -14,6 +15,7 @@ import {userDTO} from '../domain/serializers.js';
 import {centralAuthorizeUrl,centralBrowserOrigin,centralCallbackUri,centralConfigured,centralCookie,centralEqual,centralExchange,centralRandom,centralRevoke} from '../services/central-auth.js';
 export function apiRoutes({domain,auth,config,csrf,getIO=()=>null}){
   const root=Router(),a=Router();root.use('/auth',a);
+  const privacy=new PrivacyService(domain);
   const mobile=mobileSso({auth,config});
   for(const [method,path,handler] of [['post','start','start'],['get','browser','browser'],['post','exchange','exchange']])
     a[method]('/staff/mobile-sso/'+path,async(req,res,next)=>{try{await mobile[handler](req,res);}catch(error){next(error);}});
@@ -135,10 +137,19 @@ export function apiRoutes({domain,auth,config,csrf,getIO=()=>null}){
     const token=await centralExchange(config,String(req.query.code),req.cookies.crew_sso_verifier,redirectUri),value=await auth.centralStaffSession(token);await auth.logout(req.cookies[cookieName('staff',config.production)],'staff');
     sessionResponse(res,value,config);res.cookie(centralCookie,token.access_token,{httpOnly:true,secure:config.production,sameSite:'lax',path:'/',maxAge:Math.max(60000,Number(token.expires_in||0)*1000)});clearCentralAttempt(res);res.redirect(origin+'/staff');
   }catch(error){next(error);}});
+  a.post('/account-deletion',authenticate(auth,config,'client'),validate('privacy.delete'),async(req,res,next)=>{try{
+    const data=await privacy.deleteAccount(req.user);
+    getIO()?.in('user:'+req.user.id).disconnectSockets(true);
+    res.clearCookie(cookieName('client',config.production),cookieOptions(config));
+    res.json({data});
+  }catch(error){next(error);}});
   a.get('/me',authenticate(auth,config),read(req=>({user:userDTO(req.user,req.user.kind==='staff'),expiresAt:req.authSession.expiresAt})));
   a.post('/logout',async(req,res,next)=>{try{const portal=portalOf(req),token=req.cookies[cookieName(portal,config.production)];let sid,boundCentral;try{const session=(await auth.authenticate(token,portal)).session;sid=session.id;boundCentral=session.centralAccessToken;}catch{}if(portal==='staff')await centralRevoke(config,boundCentral||req.cookies[centralCookie]);await auth.logout(token,portal);if(sid)getIO()?.in('session:'+sid).disconnectSockets(true);res.clearCookie(cookieName(portal,config.production),cookieOptions(config));res.clearCookie(centralCookie,{path:'/'});res.json({data:{signedOut:true}});}catch(error){next(error);}});
   for(const kind of ['staff','client']){
     const r=Router();root.use('/'+kind,authenticate(auth,config,kind),r);
+    r.post('/content-reports',validate('privacy.report'),read(async req=>{await auth.limit('content-report:'+req.user.id,20,3600);return privacy.report(req.user,req.body);}));
+    r.get('/labour/:id/chat-block',read(req=>privacy.blockStatus(req.user,req.params.id)));
+    r.post('/labour/:id/chat-block',validate('privacy.block'),read(req=>privacy.block(req.user,req.params.id,req.body.blocked)));
     r.get('/dashboard',read(req=>domain.dashboard(req.user)));
     r.get('/worksites/:id',read(req=>domain.getWorksite(req.user,req.params.id)));
     r.post('/push/subscriptions',validate('push.subscribe'),read(async req=>{const subscription=await domain.savePushSubscription(req.user,req.body);return {enabled:pushNotifier.enabled(),subscriptionId:subscription.id};}));
@@ -153,6 +164,8 @@ export function apiRoutes({domain,auth,config,csrf,getIO=()=>null}){
       r.post('/labour/:id/cancellation-request',validate('labour.cancel'),read(async req=>{const result=await domain.execute(req.user,'labour.cancel',req.body,req.params.id,{key:req.get('Idempotency-Key'),route:req.baseUrl+req.route.path}),record=await domain.record(domain.repo,req.user,'labour',req.params.id),company=await domain.repo.get('companies',record.companyId),subject=`Crew Ask: ${record.role} — cancellation needs review`,text=`${req.user.name} requested cancellation of ${record.referenceNumber} for ${company?.name||'their company'}.\n\nReason: ${record.pendingCancel?.reason||'Not provided'}`,path='/staff/labour/'+encodeURIComponent(record.referenceNumber);await Promise.allSettled([notifyRecruiterTeam(subject,text,path),notifyStaffPush({title:subject,body:text,path})]);return result;}));
       r.post('/jobs',validate('job.create'),read(async req=>{const result=await domain.execute(req.user,'job.create',req.body,'',{key:req.get('Idempotency-Key'),route:req.baseUrl+req.route.path}),company=await domain.repo.get('companies',result.companyId),companyName=company?.name||'A client company',subject=`Crew Ask: ${result.title} — new job request`,text=`Hello,\n\n${req.user.name} submitted a new job request.\n\nCompany: ${companyName}\nJob title: ${result.title}\nRequest ID: ${result.id}\nOpenings: ${result.openings}\nFull address / location: ${result.location}\nPeriod: ${result.start} to ${result.end}\n\nSign in to Crew Ask staff workspace to review it.`,path='/staff/job/'+encodeURIComponent(result.id),sent=await notifyRecruiterTeam(subject,text,path,`Marks H R recruiter alert. Company: ${companyName}. New job request. Job title: ${result.title}. Openings: ${result.openings}. Location: ${result.location}. Start date: ${speechDate(result.start)}. End date: ${result.end}. Please open the Marks H R staff dashboard.`),staffPush=await notifyStaffPush({title:subject,body:`${companyName} submitted ${result.title}.`,path});return {...result,recruiterNotificationSent:sent,staffPush};}));
     }else{
+      r.get('/content-reports',read(req=>privacy.reports(req.user,req.query)));
+      r.post('/content-reports/:id/resolve',validate('privacy.resolve'),read(req=>privacy.resolve(req.user,req.params.id,req.body)));
       r.get('/metrics',read(req=>domain.metrics(req.user)));
       r.get('/search',read(req=>domain.search(req.user,req.query)));
       r.get('/recruiters',read(req=>domain.listRecruiters(req.user)));

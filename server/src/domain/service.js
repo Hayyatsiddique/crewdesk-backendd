@@ -50,13 +50,18 @@ export class CrewDeskService {
     const sites=await tx.list('worksites',{companyId:c.id},{limit:100,sort:{createdAt:1}});
     return {...dto.companyDTO(c,sites,staff),worksitesTotal:await tx.count('worksites',{companyId:c.id}),peopleTotal:staff?await tx.count('users',{companyId:c.id,kind:'client',status:'active'}):undefined};
   }
+  async visibleMessages(tx,u,requestId) {
+    const blocked=await tx.findOne('chatBlocks',{ownerId:u.id,requestId,active:true});
+    return {requestId,moderationHidden:{$ne:true},...(blocked?{id:'__blocked_chat__'}:{})};
+  }
   async labourView(tx,r,u,{messages=true}={}) {
-    const rows=messages?await tx.list('messages',{requestId:r.id},{limit:100,sort:{createdAt:-1,id:-1}}):[];
+    const query=await this.visibleMessages(tx,u,r.id);
+    const rows=messages?await tx.list('messages',query,{limit:100,sort:{createdAt:-1,id:-1}}):[];
     rows.reverse();
-    return {...dto.labourDTO(r,rows,u.kind==='staff'),messagesTotal:messages?await tx.count('messages',{requestId:r.id}):0};
+    return {...dto.labourDTO(r,rows,u.kind==='staff'),messagesTotal:messages?await tx.count('messages',query):0};
   }
   async jobView(tx,j,u) {
-    const q={jobId:j.id}; if(u.kind!=='staff')q.published=true;
+    const q={jobId:j.id,moderationHidden:{$ne:true}}; if(u.kind!=='staff')q.published=true;
     const profiles=await tx.list('profiles',q,{limit:100,sort:{createdAt:1}});
     return {...dto.jobDTO(j,profiles,u.kind==='staff'),profilesTotal:await tx.count('profiles',q)};
   }
@@ -348,6 +353,8 @@ export class CrewDeskService {
   }
   async sendMessage(tx,u,b,ref) {
     const r=await this.record(tx,u,'labour',ref);if(r.phase==='cancelled')fail(422,'CANCELLED','This request is cancelled.');
+    await tx.fence('labour',r.id);
+    if(await tx.findOne('chatBlocks',{requestId:r.id,active:true}))fail(403,'CHAT_BLOCKED','Chat is blocked for this request. Request status and coverage remain available.');
     const text=v.text(b.text,'Message',2000);const needInfo=b.needInfo===true;
     if(needInfo)this.staff(u);
     await this.message(tx,u,r,text);if(needInfo)r.phase='info';const saved=await tx.save('labour',r);
@@ -483,12 +490,12 @@ export class CrewDeskService {
     return {record:kind==='labour'?await this.labourView(this.repo,r,u):await this.jobView(this.repo,r,u),related};
   }
   async listMessages(u,id,query={}) {
-    const r=await this.record(this.repo,u,'labour',id),{page,limit}=v.pageInput(query);
-    const [items,total]=await Promise.all([this.repo.list('messages',{requestId:r.id},{limit,skip:(page-1)*limit,sort:{createdAt:-1,id:-1}}),this.repo.count('messages',{requestId:r.id})]);
+    const r=await this.record(this.repo,u,'labour',id),{page,limit}=v.pageInput(query),q=await this.visibleMessages(this.repo,u,r.id);
+    const [items,total]=await Promise.all([this.repo.list('messages',q,{limit,skip:(page-1)*limit,sort:{createdAt:-1,id:-1}}),this.repo.count('messages',q)]);
     return pageResult(items.map(m=>({id:m.id,by:m.senderType,name:m.senderName,text:m.text,at:m.createdAt})),total,page,limit);
   }
   async listProfiles(u,id,query={}) {
-    const j=await this.record(this.repo,u,'jobs',id),{page,limit}=v.pageInput(query),q={jobId:j.id};if(u.kind!=='staff')q.published=true;
+    const j=await this.record(this.repo,u,'jobs',id),{page,limit}=v.pageInput(query),q={jobId:j.id,moderationHidden:{$ne:true}};if(u.kind!=='staff')q.published=true;
     const rows=await this.repo.list('profiles',q,{limit,skip:(page-1)*limit,sort:{createdAt:1,id:1}});
     return pageResult(dto.jobDTO(j,rows,u.kind==='staff').profiles,await this.repo.count('profiles',q),page,limit);
   }
